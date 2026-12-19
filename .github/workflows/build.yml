@@ -47,12 +47,21 @@ jobs:
           git clone --depth=1 -b sagit-p-oss \
             https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git kernel
           cd kernel
-          echo "Kernel version: $(make kernelversion)"
+          # [修复1] 高通内核顶层 Makefile 用 scripts/gcc-wrapper.py 包装 CC，
+          # 该脚本 shebang 是 python2，Ubuntu 22.04 没有 python2 → 所有编译失败。
+          # 直接改为真正的 $(REAL_CC)（同时避免 wrapper 把任何 warning 当错误）。
+          sed -i 's|^CC[[:space:]]*=.*gcc-wrapper\.py.*|CC = $(REAL_CC)|' Makefile
+          grep -n '^CC[[:space:]]*=' Makefile | head -3
+          # [修复2] 老内核 scripts/dtc 在 GCC 10+ (默认 -fno-common) 下
+          # 报 multiple definition of yylloc；给 HOSTCFLAGS 加 -fcommon。
+          sed -i -E 's|^(HOSTCFLAGS[[:space:]]*:=.*)$|\1 -fcommon|' Makefile
+          grep -n '^HOSTCFLAGS' Makefile | head -3
           # 固定版本后缀为 "+"：真机 uname -r 是 4.4.153-perf+。
           # .scmversion 会让 setlocalversion 直接返回其内容，不受 git dirty 状态影响
           # （WireGuard 降级回滚源码后 git 会变干净，没有这个保证版本会丢掉 +）
           printf '+' > .scmversion
           echo "Wrote .scmversion='+' to pin version suffix"
+          echo "Kernel version: $(make kernelversion)"
 
       # ---------- WireGuard（梦想档，失败可降级）----------
       - name: Integrate WireGuard (optional, fault-tolerant)
