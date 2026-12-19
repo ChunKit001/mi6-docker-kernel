@@ -1,8 +1,8 @@
 # 小米 6 服务器改造记录
 
-> 日期：2026-12-19　|　设备：小米 6（sagit）　|　状态：内核已刷入、Docker 已跑通并开机自启，验证用容器/镜像已清除，待部署正式服务
+> 日期：2026-12-19　|　设备：小米 6（sagit）　|　状态：内核已刷入、Docker 已跑通并开机自启，青龙面板 2.24.0（Debian 12 镜像）已部署在 5700 端口
 
-一句话结论：保留 MIUI Android 9 与 Magisk，只重编并刷入内核（`4.4.153-perf+`，带 Docker/WireGuard/CIFS/NFS 等能力），再用 Alpine chroot 运行 dockerd 25.0.5；后续服务一律以 `--network host` 方式部署（当前无容器/镜像，验证用的 hello-world/alpine/nginx 已全部删除）。
+一句话结论：保留 MIUI Android 9 与 Magisk，只重编并刷入内核（`4.4.153-perf+`，带 Docker/WireGuard/CIFS/NFS 等能力），再用 Alpine chroot 运行 dockerd 25.0.5；服务一律以 `--network host` 方式部署。验证用镜像已清除，当前只运行青龙面板（`qinglong` 容器，`whyour/qinglong:debian`）。
 
 ---
 
@@ -78,10 +78,13 @@
 | `/data/docker/bin/start-dockerd.sh` | 在本机拉起 `dockerd-ns.sh`，记录 pid 与日志 |
 | `/data/docker/bin/in-chroot.sh` | 带完整 PATH 进入 chroot 执行命令的入口 |
 | `/data/adb/service.d/99-dockerd.sh` | Magisk 开机自启：等 `sys.boot_completed=1` 后启动 dockerd |
+| `/data/docker/bin/dx.sh` | 容器内执行命令的替代入口（util-linux `nsenter --root`） |
+| `/data/docker/alpine/srv/qinglong/data/` | 青龙面板数据目录（容器内 `/ql/data`：db/config/scripts/log） |
 | `/data/docker/logs/` | `boot.log`（自启记录）、`dockerd.log`（dockerd 日志） |
 | `/data/docker/dockerd.pid` | 运行时 pid 文件 |
 | `/sdcard/boot.img` | 原厂 boot 备份（= 电脑端 `mi6_backup/boot.img`，MD5 `44934f4ca4e1a25e4e34617cbba15645`），留在手机便于 TWRP 应急回滚 |
-| 容器 / 镜像 | 无（验证用 `web`/`nginx:alpine` 已于收尾时 `docker rm -f web && docker rmi nginx:alpine` 删除） |
+| 容器 / 镜像 | `qinglong`（`whyour/qinglong:debian`，2.24.0，`--network host`，5700 端口；详见第 9 节）；验证用 `hello-world`/`alpine`/`nginx` 已删除 |
+| 容器内命令入口 | `/data/docker/bin/dx.sh <容器名> <命令...>`（`docker exec` 在本机不可用，见第 9 节） |
 
 **用户态 Docker 的 5 个坑（脚本中已处理）**：Android 挂载点全部是 shared → 必须用 `unshare -m` 私有命名空间；cgroup 控制器要直接挂到 chroot 的 `/sys/fs/cgroup/` 下（普通 bind 不带子挂载）；chroot 的 `/` 必须自 bind 成挂载点，否则解包层时 `MS_SLAVE|MS_REC` 报 `EINVAL`；Android `cpuset` 用 `noprefix` 挂载（文件叫 `cpus`）runc 不认 → 不暴露 cpuset；`/dev/mqueue` 要在私有命名空间内先挂好避免 `device or resource busy`。
 
@@ -148,7 +151,9 @@ adb shell 'su -c "tail -30 /data/docker/logs/dockerd.log"'
 adb shell 'su -c "cat /data/docker/logs/boot.log"'
 # 进入 Alpine chroot 交互 shell
 adb shell 'su -c "/data/docker/bin/in-chroot.sh \"sh\""'
-# 部署正式服务（示例；镜像已清空，首次运行会自动 pull。必须 --network host，端口自行错开）
+# 进容器执行命令（替代 docker exec）
+adb shell 'su -c "/data/docker/bin/dx.sh qinglong ql --help"'
+# 部署新服务（示例；必须 --network host，端口自行错开）
 adb shell 'su -c "/data/docker/bin/in-chroot.sh \"docker run -d --name web --network host --restart unless-stopped nginx:alpine\""'
 # 手动重启 dockerd
 adb shell 'su -c "pkill -9 dockerd; pkill -9 containerd; rm -f /data/docker/dockerd.pid; sh /data/docker/bin/start-dockerd.sh"'
@@ -167,8 +172,50 @@ adb reboot
 
 ---
 
+## 9. 追加：青龙面板（QingLong）部署
+
+**选型：Docker（`whyour/qinglong:debian`），没有走原生安装。** 理由：
+
+- 本机 Docker 已跑通且有开机自启，`--network host` 直接复用手机 IP，不需要额外网络配置；
+- 官方 `debian` 镜像就是 Debian 12 (bookworm)-slim + Node 24 + Python 3.11，自带定时调度（pm2 + 内置 cron）、依赖管理、脚本仓库等，原生装到 Android chroot 里要自己解决进程守护、依赖与升级，且没有 systemd；
+- 容器把青龙的运行时与手机系统隔开，重装/升级只动一个容器 + `/srv/qinglong/data` 数据目录。
+
+**部署参数**
+
+```sh
+docker run -d --name qinglong --hostname qinglong --network host --restart unless-stopped --no-healthcheck \
+  -e TZ=Asia/Shanghai -e QlBaseUrl=/ -e QlPort=5700 \
+  -v /srv/qinglong/data:/ql/data whyour/qinglong:debian
+```
+
+- 镜像：`whyour/qinglong:debian`（2.24.0，656MB，arm64 原生），数据卷 `/srv/qinglong/data` = 宿主机 `/data/docker/alpine/srv/qinglong/data`。
+- 访问地址：`http://192.168.77.13:5700`（手机本机 `http://127.0.0.1:5700` 也可），host 网络直接监听 5700，无需 `-p`。
+- 首次初始化：面板 2.24 首次访问需先设置管理员（`PUT /api/user/init`，密码不能为 `admin`）。已初始化为 `admin` / `eZCFbLHMKv69RL`，**登录后请在面板内修改密码**。
+
+**验证结果**
+
+| 项目 | 结果 |
+|---|---|
+| 容器状态 | ✅ `qinglong` Up，`--restart unless-stopped`，`docker restart` 后自动恢复 |
+| 面板页面 / 健康接口 | ✅ `GET /` 200（`HTTP 1.1 200 OK text/html`）；`/api/health` 返回 `status: ok, http: true, grpc: true` |
+| 登录 / 鉴权 | ✅ `POST /api/user/login` 返回 token（`code 200`） |
+| 任务执行 | ✅ 用 API 建了临时 Shell 任务 `echo qinglong-smoke-ok` 并触发运行：日志 `qinglong-smoke-ok`，`Completed... took 2 seconds`，随后删除任务与日志 |
+| 运行环境 | ✅ Debian 12、Node v24.18.1、Python 3.11.14、时区 CST（+0800） |
+
+**本机环境限制：`docker exec` 不可用（与青龙无关，之前就有）**
+
+- 现象：`docker exec`（runc exec）进入了容器的 UTS/PID/cgroup 命名空间，但根目录仍是 Android 宿主根，
+  报 `chdir to cwd ("/ql") failed`；镜像自带的 `HEALTHCHECK` 正是 `docker exec curl /api/health`，因此容器会被标成 `unhealthy`。
+- 处理：① 启动时加 `--no-healthcheck`（现在 `docker ps` 显示正常 `Up`）；② 新增 `/data/docker/bin/dx.sh <容器名> <命令...>`，
+  用 Termux util-linux `nsenter --root` 进入容器并切根，实测可正常操作：`dx.sh qinglong sh -c 'date; node -v'`。
+- 影响面：仅影响手工 `docker exec` / 镜像健康检查；容器内进程、端口服务、青龙任务调度均正常（已实测）。
+
+**注意**：挂载空目录到 `/ql/data` 会遮住镜像内预装的 Python 包（官方文档提示）；脚本用到 `requests` 等库时，
+在面板「依赖管理」里安装一次即可。
+
 ## 8. 待办与提醒
 
 1. 撤销对话中出现过的 GitHub 细粒度 token 并重新生成（建议仅授予该仓库 Contents: Read/Write、Workflows: Read/Write、Actions: Read/Write）。
 2. 用具备 Actions 权限的 token 或网页端删除 GitHub 上 6 条旧 run 与 3 个旧 artifact。
-3. 想装的局域网服务（FileBrowser / SFTP / Samba / Syncthing / WebDAV）确定共享目录后可直接部署，一律 `--network host`。
+3. 登录青龙面板后尽快修改初始密码（当前 `admin / eZCFbLHMKv69RL`）；脚本若用 Python 第三方库，在面板「依赖管理」安装。
+4. 想装的其他局域网服务（FileBrowser / SFTP / Samba / Syncthing / WebDAV）确定共享目录后可直接部署，一律 `--network host`。
