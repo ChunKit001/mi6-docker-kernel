@@ -26,6 +26,7 @@
 - `scripts/dockerd-ns.sh`：私有 mount namespace 内准备 proc/dev/sys、cgroup、mqueue 并 exec dockerd。
 - `scripts/start-dockerd.sh`：在本机启动 `dockerd-ns.sh`，记录 pid/日志。
 - `scripts/99-dockerd.sh`：Magisk `service.d` 开机自启脚本。
+- `scripts/dx.sh`：在运行中的容器里执行命令的替代入口（本机 `docker exec` 不可用，见下）。
 
 ## 编译步骤
 
@@ -128,6 +129,35 @@ docker rm -f web
 - 崩溃恢复提示：若内核 panic 重启，dockerd 尚未落盘的镜像层可能残留为 0 字节文件；执行 `docker rmi <image> && docker system prune -af` 后重新 pull 即可（已实测）。
 - 提醒：`cpuset` 限额不可用（`--cpus` 走 cpu quota，仍有效）；`--memory`/`--pids-limit` 正常。
 - 安全：对话中曾明文出现过 GitHub token，收尾后请到 GitHub 设置页撤销并重新生成。
+
+### 已知环境限制：`docker exec` 不可用，用 `dx.sh` 代替
+
+在「dockerd 跑在 Alpine chroot + 私有 mount namespace」这套环境里，`docker exec`（以及依赖它的镜像
+`HEALTHCHECK`）会出问题：exec 进程进入了容器的 UTS/PID/cgroup 命名空间，但根文件系统仍是 Android 宿主根，
+导致 `chdir to cwd ("/ql") failed` / `docker exec` 看不到容器内文件，容器状态也会显示 `unhealthy`。
+容器本身运行、端口服务、任务调度都不受影响。处理方式：
+
+- 创建容器时加 `--no-healthcheck`（避免状态被标记 unhealthy）。
+- 需要进容器执行命令时用 `scripts/dx.sh <容器名> <命令...>`：它用 Termux 的 util-linux `nsenter --root` 进入容器
+  的 mount/UTS/IPC/PID 命名空间并切换根目录，实测可用（如 `dx.sh qinglong ql --help`）。
+
+### 青龙面板（QingLong 2.24.0，Debian 12 镜像，已部署）
+
+镜像选 `whyour/qinglong:debian`（Debian 12 bookworm，Node 24 + Python 3.11，支持 arm64）。容器：
+
+```sh
+docker run -d --name qinglong --hostname qinglong --network host --restart unless-stopped --no-healthcheck \
+  -e TZ=Asia/Shanghai -e QlBaseUrl=/ -e QlPort=5700 \
+  -v /srv/qinglong/data:/ql/data whyour/qinglong:debian
+```
+
+- 数据目录（宿主机）：`/data/docker/alpine/srv/qinglong/data`（容器内 `/ql/data`，含 db/config/scripts/log）。
+- 访问：`http://192.168.77.13:5700`（host 网络，直接监听 5700；手机本机 `127.0.0.1:5700` 同样可达）。
+- 首次使用：`PUT /api/user/init` 设置管理员账号（密码不能是 `admin`），随后用 `/api/user/login` 登录；
+  已初始化完成，账号见 `REPORT.md`/聊天记录，登录后请在面板里改密码。
+- 注意：挂载空目录到 `/ql/data` 会遮住镜像里预装在 `/ql/data` 的 Python 包，脚本用到 `requests` 等时在面板
+  「依赖管理」里安装一次即可。
+- 管理任务日志在 `/srv/qinglong/data/log/`，面板里直接看更直观。
 
 ## 出问题怎么恢复
 
