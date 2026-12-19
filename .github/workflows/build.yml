@@ -204,6 +204,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mi6-docker-boot
+          include-hidden-files: true
           path: |
             boot-docker.img
             repack/unpack.log
