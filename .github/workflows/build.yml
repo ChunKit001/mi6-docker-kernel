@@ -15,7 +15,7 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout repo (kernel.config / docker.config / boot.img)
+      - name: Checkout repo (kernel.config / docker.config / boot.img.gz)
         uses: actions/checkout@v4
 
       - name: Install dependencies
@@ -159,6 +159,10 @@ jobs:
       - name: Repack boot.img (keep Magisk ramdisk)
         run: |
           cd $GITHUB_WORKSPACE
+          echo "=== 解压设备 boot 备份 ==="
+          gunzip -c boot.img.gz > boot.img
+          echo "MD5: $(md5sum boot.img | cut -d' ' -f1)  (期望 44934f4ca4e1a25e4e34617cbba15645)"
+          test "$(md5sum boot.img | cut -d' ' -f1)" = "44934f4ca4e1a25e4e34617cbba15645"
           mkdir -p repack && cd repack
           cp ../boot.img .
           ../magiskboot unpack boot.img 2>&1 | tee unpack.log
