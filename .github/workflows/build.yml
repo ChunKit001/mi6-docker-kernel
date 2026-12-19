@@ -1,6 +1,10 @@
 name: Build Mi 6 Docker Kernel
 
 on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
       enable_wireguard:
@@ -55,7 +59,7 @@ jobs:
         id: wg
         run: |
           cd $GITHUB_WORKSPACE
-          if [ "${{ github.event.inputs.enable_wireguard }}" != "true" ]; then
+          if [ "${{ github.event.inputs.enable_wireguard }}" = "false" ]; then
             echo "WireGuard disabled by input"
             echo "status=skipped" >> $GITHUB_OUTPUT
             exit 0
