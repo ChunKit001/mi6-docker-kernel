@@ -1,8 +1,8 @@
 # 小米 6 服务器改造记录
 
-> 日期：2026-12-19　|　设备：小米 6（sagit）　|　状态：内核已刷入、Docker 已跑通并开机自启
+> 日期：2026-12-19　|　设备：小米 6（sagit）　|　状态：内核已刷入、Docker 已跑通并开机自启，验证用容器/镜像已清除，待部署正式服务
 
-一句话结论：保留 MIUI Android 9 与 Magisk，只重编并刷入内核（`4.4.153-perf+`，带 Docker/WireGuard/CIFS/NFS 等能力），再用 Alpine chroot 运行 dockerd 25.0.5；容器以 `--network host` 方式提供局域网服务（当前 nginx 占 80 端口）。
+一句话结论：保留 MIUI Android 9 与 Magisk，只重编并刷入内核（`4.4.153-perf+`，带 Docker/WireGuard/CIFS/NFS 等能力），再用 Alpine chroot 运行 dockerd 25.0.5；后续服务一律以 `--network host` 方式部署（当前无容器/镜像，验证用的 hello-world/alpine/nginx 已全部删除）。
 
 ---
 
@@ -81,7 +81,7 @@
 | `/data/docker/logs/` | `boot.log`（自启记录）、`dockerd.log`（dockerd 日志） |
 | `/data/docker/dockerd.pid` | 运行时 pid 文件 |
 | `/sdcard/boot.img` | 原厂 boot 备份（= 电脑端 `mi6_backup/boot.img`，MD5 `44934f4ca4e1a25e4e34617cbba15645`），留在手机便于 TWRP 应急回滚 |
-| 运行中的容器 | `web`（`nginx:alpine`，`--network host --restart unless-stopped`），监听 80 端口 |
+| 容器 / 镜像 | 无（验证用 `web`/`nginx:alpine` 已于收尾时 `docker rm -f web && docker rmi nginx:alpine` 删除） |
 
 **用户态 Docker 的 5 个坑（脚本中已处理）**：Android 挂载点全部是 shared → 必须用 `unshare -m` 私有命名空间；cgroup 控制器要直接挂到 chroot 的 `/sys/fs/cgroup/` 下（普通 bind 不带子挂载）；chroot 的 `/` 必须自 bind 成挂载点，否则解包层时 `MS_SLAVE|MS_REC` 报 `EINVAL`；Android `cpuset` 用 `noprefix` 挂载（文件叫 `cpus`）runc 不认 → 不暴露 cpuset；`/dev/mqueue` 要在私有命名空间内先挂好避免 `device or resource busy`。
 
@@ -133,8 +133,8 @@
 ### 6.3 手机
 
 - **删除**：`/data/local/tmp/` 下本次推送的 15 个文件（`alpine-minirootfs-*.tar.gz`、`apk-install-docker.sh`、`dockerd-ns.sh`、`start-dockerd.sh`、`in-chroot.sh`、`daemon.json`、`99-dockerd.sh`、`probe1-4.sh`、`check.sh`、`selfcheck.sh`、`test-bridge.sh`、`test-limits.sh`）；空目录 `/data/docker/cgroup`、`/data/docker/volumes`；apk 索引缓存 `/data/docker/alpine/var/cache/apk/*`（2MB）。未触碰系统/他人文件（`.studio`、`icons`、`screencap.png`、`shizuku*` 等）。
-- **清理前已无冗余**：Docker 仅剩 `nginx:alpine` 镜像与 `web` 容器（`docker system df` 可回收 0B）。
-- **保留**：`/data/docker/`（alpine、bin、logs、dockerd.pid，共 358MB）、`/data/adb/service.d/99-dockerd.sh`；`/sdcard/boot.img`（原厂 boot 备份，64MB，建议保留备回滚）。
+- **已删除验证用容器与镜像**：`docker rm -f web`、`docker rmi nginx:alpine`、`docker system prune -af`，`docker ps -a` 与 `docker images` 均为空；`/data/docker` 从 358MB 降到 288MB（其中 `/var/lib/docker` 仅 620KB），dockerd 仍在运行，下次 `docker run` 时再按需拉取镜像。
+- **保留**：`/data/docker/`（alpine、bin、logs、dockerd.pid）、`/data/adb/service.d/99-dockerd.sh`；`/sdcard/boot.img`（原厂 boot 备份，64MB，建议保留备回滚）。
 
 ---
 
@@ -148,7 +148,7 @@ adb shell 'su -c "tail -30 /data/docker/logs/dockerd.log"'
 adb shell 'su -c "cat /data/docker/logs/boot.log"'
 # 进入 Alpine chroot 交互 shell
 adb shell 'su -c "/data/docker/bin/in-chroot.sh \"sh\""'
-# 部署新服务（注意必须 --network host，端口自行错开）
+# 部署正式服务（示例；镜像已清空，首次运行会自动 pull。必须 --network host，端口自行错开）
 adb shell 'su -c "/data/docker/bin/in-chroot.sh \"docker run -d --name web --network host --restart unless-stopped nginx:alpine\""'
 # 手动重启 dockerd
 adb shell 'su -c "pkill -9 dockerd; pkill -9 containerd; rm -f /data/docker/dockerd.pid; sh /data/docker/bin/start-dockerd.sh"'
