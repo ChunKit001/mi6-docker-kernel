@@ -1,0 +1,8 @@
+{
+  "storage-driver": "overlay2",
+  "iptables": false,
+  "bridge": "none",
+  "ip-forward": false,
+  "userland-proxy": false,
+  "log-level": "info"
+}
