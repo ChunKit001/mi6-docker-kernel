@@ -64,7 +64,7 @@ jobs:
           # [修复3] 原厂 vendor 模块（Wi-Fi/exfat/vidc）由小米私有树编译，其 MODVERSIONS CRC
           # 与公开 sagit-p-oss 源码构建结果不一致（实测 module_layout: 期望 0x31db4ef4，
           # 原厂 config 构建 0x78e5d1c3，docker config 构建 0x4afc6816）→ 跳过 check_version。
-          python3 ../scripts/patch-modversions.py module.c
+          python3 ../scripts/patch-modversions.py kernel/module.c
           echo "Kernel version: $(make kernelversion)"
 
       # ---------- WireGuard（梦想档，失败可降级）----------
