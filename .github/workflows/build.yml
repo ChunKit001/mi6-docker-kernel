@@ -1,0 +1,191 @@
+name: Build Mi 6 Docker Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_wireguard:
+        description: '尝试集成 WireGuard（失败会自动降级跳过）'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repo (kernel.config / docker.config / boot.img)
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libelf-dev \
+            libssl-dev liblz4-tool curl wget git zip unzip python3 xz-utils
+
+      # ---------- 工具链：gcc 4.9，与真机一致，保证 MODVERSIONS CRC 匹配 ----------
+      - name: Clone gcc 4.9 toolchain (aarch64 + arm32)
+        run: |
+          git clone --depth=1 \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git \
+            toolchain64
+          git clone --depth=1 \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git \
+            toolchain32
+          test -x toolchain64/bin/aarch64-linux-android-gcc
+          echo "CROSS64=$GITHUB_WORKSPACE/toolchain64/bin/aarch64-linux-android-" >> $GITHUB_ENV
+          echo "CROSS32=$GITHUB_WORKSPACE/toolchain32/bin/arm-linux-androideabi-" >> $GITHUB_ENV
+
+      # ---------- 内核源码：官方 sagit-p-oss，4.4.153 ----------
+      - name: Clone official MIUI kernel source (sagit-p-oss, 4.4.153)
+        run: |
+          git clone --depth=1 -b sagit-p-oss \
+            https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git kernel
+          cd kernel
+          echo "Kernel version: $(make kernelversion)"
+          # 固定版本后缀为 "+"：真机 uname -r 是 4.4.153-perf+。
+          # .scmversion 会让 setlocalversion 直接返回其内容，不受 git dirty 状态影响
+          # （WireGuard 降级回滚源码后 git 会变干净，没有这个保证版本会丢掉 +）
+          printf '+' > .scmversion
+          echo "Wrote .scmversion='+' to pin version suffix"
+
+      # ---------- WireGuard（梦想档，失败可降级）----------
+      - name: Integrate WireGuard (optional, fault-tolerant)
+        id: wg
+        run: |
+          cd $GITHUB_WORKSPACE
+          if [ "${{ github.event.inputs.enable_wireguard }}" != "true" ]; then
+            echo "WireGuard disabled by input"
+            echo "status=skipped" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          set +e
+          git clone --depth=1 \
+            https://github.com/WireGuard/wireguard-linux-compat.git wg-compat
+          cd kernel
+          ../wg-compat/kernel-tree-scripts/jury-rig.sh . 2>&1 | tee ../wg-integration.log
+          RC=${PIPESTATUS[0]}
+          if [ $RC -eq 0 ] && [ -e net/wireguard/Kconfig ]; then
+            echo "status=ok" >> $GITHUB_OUTPUT
+            echo "WireGuard integrated (built-in capable)"
+          else
+            echo "status=failed" >> $GITHUB_OUTPUT
+            echo "WireGuard integration failed; will fall back to non-WG config"
+            git checkout -- net/Kconfig net/Makefile 2>/dev/null
+            rm -f net/wireguard
+          fi
+          set -e
+
+      # ---------- 合并配置：真机 config.gz 为基线 + docker.config 覆盖 ----------
+      - name: Prepare final config
+        run: |
+          cd kernel
+          cp ../kernel.config arch/arm64/configs/sagit_docker_defconfig
+          cat ../docker.config >> arch/arm64/configs/sagit_docker_defconfig
+          # 若 WireGuard 降级，移除 WG 选项，避免引用不存在的符号导致编译失败
+          if [ "${{ steps.wg.outputs.status }}" != "ok" ]; then
+            sed -i '/^CONFIG_WIREGUARD=/d' arch/arm64/configs/sagit_docker_defconfig
+            echo "Removed CONFIG_WIREGUARD (integration not available)"
+          fi
+          # olddefconfig 自动解析依赖、补齐缺失项、丢弃内核不认识的选项
+          make O=out ARCH=arm64 \
+            CROSS_COMPILE=$CROSS64 CROSS_COMPILE_ARM32=$CROSS32 \
+            sagit_docker_defconfig
+          make O=out ARCH=arm64 \
+            CROSS_COMPILE=$CROSS64 CROSS_COMPILE_ARM32=$CROSS32 \
+            olddefconfig
+          echo "=== 关键选项最终状态 ==="
+          grep -E '^CONFIG_(PID_NS|IPC_NS|USER_NS|CGROUP_DEVICE|MEMCG|OVERLAY_FS|POSIX_MQUEUE|IP_VS|WIREGUARD|CIFS|NFS_FS|KPROBES)=' out/.config || true
+
+      # ---------- 编译内核（WireGuard 编译失败则自动降级重编）----------
+      - name: Build kernel
+        run: |
+          cd kernel
+          export ARCH=arm64 SUBARCH=arm64
+          export CROSS_COMPILE=$CROSS64
+          export CROSS_COMPILE_ARM32=$CROSS32
+
+          build_kernel() {
+            rm -rf out
+            make O=out ARCH=arm64 \
+              CROSS_COMPILE=$CROSS64 CROSS_COMPILE_ARM32=$CROSS32 \
+              sagit_docker_defconfig >/dev/null
+            make O=out ARCH=arm64 \
+              CROSS_COMPILE=$CROSS64 CROSS_COMPILE_ARM32=$CROSS32 \
+              olddefconfig >/dev/null
+            make O=out -j$(nproc) 2>&1 | tee build.log
+            return ${PIPESTATUS[0]}
+          }
+
+          if build_kernel; then
+            echo "BUILD_OK=1" >> $GITHUB_ENV
+            echo "=== 产物 ==="
+            ls -l out/arch/arm64/boot/Image.gz-dtb
+            exit 0
+          fi
+
+          # 第一次编译失败：若启用了 WireGuard，去掉它再编译一次（梦想降级）
+          if [ "${{ steps.wg.outputs.status }}" = "ok" ]; then
+            echo "Build failed with WireGuard; retrying WITHOUT WireGuard (fallback)"
+            sed -i '/^CONFIG_WIREGUARD=/d' \
+              arch/arm64/configs/sagit_docker_defconfig
+            echo "BUILD_WG_FALLBACK=1" >> $GITHUB_ENV
+            if build_kernel; then
+              echo "BUILD_OK=1" >> $GITHUB_ENV
+              echo "=== 产物（无 WireGuard 降级版）==="
+              ls -l out/arch/arm64/boot/Image.gz-dtb
+              exit 0
+            fi
+          fi
+
+          echo "ERROR: kernel build failed even after fallback"
+          exit 1
+
+      # ---------- magiskboot：从 Magisk APK 提取 x86_64 静态二进制 ----------
+      - name: Get magiskboot
+        run: |
+          cd $GITHUB_WORKSPACE
+          curl -sL -o magisk.apk \
+            https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk
+          unzip -o -j magisk.apk 'lib/x86_64/libmagiskboot.so' -d . >/dev/null
+          mv libmagiskboot.so magiskboot
+          chmod +x magiskboot
+          ./magiskboot 2>&1 | head -1 || true
+
+      # ---------- 重新打包：保留已 patch 的 Magisk ramdisk，只换 kernel ----------
+      # boot.img 来自真机备份，已被 Magisk 21.1 patch（含 .backup/.magisk）
+      # magiskboot repack 保留 ramdisk 全部内容 → root 自动保留
+      - name: Repack boot.img (keep Magisk ramdisk)
+        run: |
+          cd $GITHUB_WORKSPACE
+          mkdir -p repack && cd repack
+          cp ../boot.img .
+          ../magiskboot unpack boot.img 2>&1 | tee unpack.log
+          echo "=== 解包产物 ==="
+          ls -l
+          if [ -f kernel ]; then
+            cp ../kernel/out/arch/arm64/boot/Image.gz-dtb kernel
+          elif [ -f kernel_dtb ]; then
+            cp ../kernel/out/arch/arm64/boot/Image.gz-dtb kernel_dtb
+          else
+            echo "ERROR: no kernel component found after unpack" && exit 1
+          fi
+          echo "=== ramdisk 中的 Magisk 痕迹 ==="
+          ../magiskboot cpio ramdisk.cpio 'ls' 2>/dev/null | grep -i magisk || true
+          ../magiskboot repack boot.img ../boot-docker.img 2>&1 | tee repack.log
+          cd ..
+          echo "=== 最终产物 ==="
+          ls -lh boot-docker.img
+          echo "MD5: $(md5sum boot-docker.img | cut -d' ' -f1)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mi6-docker-boot
+          path: |
+            boot-docker.img
+            repack/unpack.log
+            repack/repack.log
+            kernel/out/.config
+          if-no-files-found: error
