@@ -17,7 +17,7 @@
 
 - `kernel.config`：真机 `/proc/config.gz` 导出的完整配置（5094 行），作为编译基线。
 - `docker.config`：本次要打开的 Docker + 扩展选项片段（含依赖），覆盖在基线上。
-- `boot.img`：真机 boot 分区备份（64MB，MD5 `44934f4c...`），已含 Magisk patch。
+- `boot.img.gz`：真机 boot 分区备份的 gzip 压缩包（64MB→15MB，MD5 `44934f4c...`），已含 Magisk patch；Actions 打包前解压并校验 MD5。
 - `.github/workflows/build.yml`：GitHub Actions 编译脚本（gcc 4.9 + WireGuard 可降级 + magiskboot 重打包）。
 - `scripts/setup.sh`：ACC 限充 + Alpine rootfs 安装。
 - `scripts/start-dockerd.sh`：私有 mount namespace + cgroup/mqueue 修复 + 启动 dockerd。
