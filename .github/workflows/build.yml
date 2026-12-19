@@ -182,7 +182,11 @@ jobs:
           echo "=== 解包产物 ==="
           ls -l
           if [ -f kernel ]; then
-            cp ../kernel/out/arch/arm64/boot/Image.gz-dtb kernel
+            # 关键：out 里的产物 Image.gz-dtb = gzip 内核 + 追加的 dtb，
+            # 而 magiskboot 期望 kernel（纯内核）与 kernel_dtb（dtb）分离。
+            # 不能把 Image.gz-dtb 整个塞进 kernel —— repack 会把目录里原有的
+            # kernel_dtb 再拼一遍导致 dtb 重复。用 split 脚本拆出 kernel 与 dtb。
+            python3 ../scripts/split-gz-dtb.py ../kernel/out/arch/arm64/boot/Image.gz-dtb
           elif [ -f kernel_dtb ]; then
             cp ../kernel/out/arch/arm64/boot/Image.gz-dtb kernel_dtb
           else
